@@ -1,19 +1,22 @@
-<?php declare(strict_types=1);
+<?php
 /**
  * Init
  *
  * @package wp-fail2ban-addon-blocklist
  * @since   1.0.0
  */
+declare(strict_types=1);
 
 namespace WP_fail2ban\Addon\Blocklist;
 
+use WP_fail2ban\Addon\Blocklist\lib\Enablement;
 use WP_fail2ban\Addon\Blocklist\lib\EventIds;
 use WP_fail2ban\Addon\Blocklist\lib\SingletonTrait;
 use WP_fail2ban\Addon\Blocklist\lib\SiteHealth;
 use WP_fail2ban\Addon\Blocklist\lib\actions\WordPress as WordPressActions;
 use WP_fail2ban\Addon\Blocklist\wpf2b\Port;
 use WP_fail2ban\Addon\Blocklist\wpf2b\Subscription;
+use WP_fail2ban\Plugin\lib\Enabled as PluginEnabled;
 use function WP_fail2ban\Addon\Blocklist\Freemius\wpf2b_addon_blocklist_fs_is_ready;
 
 defined( 'ABSPATH' ) or exit; // @codeCoverageIgnore
@@ -72,10 +75,42 @@ class Init implements InitInterface {
 		add_filter( $port->configLoadFilter(), array( self::class, 'loader' ) );
 		add_filter( $port->wafTrustedCallersFilter(), array( self::class, 'update_option_callers' ) );
 		add_filter( $port->wafProtectedOptionsFilter(), array( self::class, 'update_option_options' ) );
+
+		// CLI tree: register.php owns add_command and the Quick Start toggle.
+		// Load only when WP_CLI exists; Init itself has no command logic.
+		if ( class_exists( 'WP_CLI', false ) ) {
+			add_action(
+				'cli_init',
+				static function (): void {
+					require_once __DIR__ . '/cli/register.php';
+				}
+			);
+		}
+	}
+
+	/**
+	 * Whether this parent exposes the shared enable switch.
+	 *
+	 * 6.3 ships {@see PluginEnabled}. Older parents do not. The runtime gate is
+	 * {@see Enablement::isEnabled()}, which reads the constant without loading
+	 * the thin Enabled subclass when that parent class is absent.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @throws void
+	 * @return bool
+	 */
+	public static function usesEnabledSwitch(): bool {
+		return Enablement::parentSwitchExists();
 	}
 
 	/**
 	 * Hook: plugins_loaded
+	 *
+	 * Register Blocklist subscriptions only while the add-on is enabled.
+	 * Freemius readiness is already required to reach this method; Admin stays
+	 * available either way so the switch can be turned back on. Without the
+	 * shared switch the add-on stays on unless its constant is defined and false.
 	 *
 	 * @since  1.0.0
 	 *
@@ -83,6 +118,10 @@ class Init implements InitInterface {
 	 * @return void
 	 */
 	public function plugins_loaded(): void {
+		if ( ! Enablement::isEnabled() ) {
+			return;
+		}
+
 		$port         = Port::get();
 		$parentVer    = EventIds::parentVersion();
 		$skipRecorded = $port->canUsePremiumCode();
@@ -149,18 +188,22 @@ class Init implements InitInterface {
 	/**
 	 * Hook: init — network participation (Freemius-ready only)
 	 *
+	 * Feature endpoints and Site Health run only while enabled.
+	 *
 	 * @since  1.0.0
 	 *
 	 * @return void
 	 */
 	public function init(): void {
-		add_action( 'rest_api_init', array( WordPressActions::class, 'rest_api_init' ) );
+		if ( Enablement::isEnabled() ) {
+			add_action( 'rest_api_init', array( WordPressActions::class, 'rest_api_init' ) );
 
-		/**
-		 * @since  3.0.0    Relocate
-		 * @since  2.1.0    Add our tests to Site Health
-		 */
-		add_filter( 'site_status_tests', array( SiteHealth::class, 'get_tests' ) );
+			/**
+			 * @since  3.0.0    Relocate
+			 * @since  2.1.0    Add our tests to Site Health
+			 */
+			add_filter( 'site_status_tests', array( SiteHealth::class, 'get_tests' ) );
+		}
 	}
 
 	/**

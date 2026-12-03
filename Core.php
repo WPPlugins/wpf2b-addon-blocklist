@@ -7,6 +7,8 @@
  *
  * @package wp-fail2ban-addon-blocklist
  * @since   1.0.0
+ *
+ * @phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedNamespaceFound -- Namespace predates PCP.
  */
 namespace WP_fail2ban\Addon\Blocklist;
 

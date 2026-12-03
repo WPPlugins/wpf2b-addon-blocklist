@@ -41,6 +41,7 @@ trait RestGetPremium {
 	/**
 	 * Handle GET requests for WPf2b Premium
 	 *
+	 * @since  3.1.0    Return bool; full page advances only to the last returned ID
 	 * @since  2.0.0    Add inet6
 	 * @since  1.0.0
 	 *
@@ -52,34 +53,78 @@ trait RestGetPremium {
 	 *
 	 * @throws void
 	 *
-	 * @return void
+	 * @return bool  False when the batch query fails (caller must not advance stats)
 	 */
-	protected function handleGetPremium( \WP_REST_Request $request, int &$last_id, string &$inet4, string &$inet6, int &$cur_time ): void {
+	protected function handleGetPremium( \WP_REST_Request $request, int &$last_id, string &$inet4, string &$inet6, int &$cur_time ): bool {
 		global $wpdb;
 
 		$sql = $this->handleGetPremium_SQL( $last_id );
 		if ( null === $sql ) {
-			return;
+			return true;
 		}
+
+		$incoming = $last_id;
 
         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql returned from handleGetPremium_SQL()/prepare().
-		if ( is_array( $rows = $wpdb->get_results( $sql ) ) ) {
-			/** @var list<PremiumSqlRowType> $rows */
-			if ( 0 < count( $rows ) ) {
-				$inet4 = $this->encodeRows( $this->filterRows4( $rows ) );
-				$inet6 = $this->encodeRows( $this->filterRows6( $rows ) );
-			}
+		$rows = $wpdb->get_results( $sql );
+		if ( ! is_array( $rows ) ) {
+			return false;
+		}
 
-			$maxSql = $wpdb->prepare(
-				'SELECT MAX(ID) AS last_id, UNIX_TIMESTAMP() AS cur_time FROM %i',
-				$wpdb->base_prefix . 'fail2ban_log'
-			);
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $maxSql returned from prepare() above.
-			if ( is_string( $maxSql ) && is_object( $row = $wpdb->get_row( $maxSql ) ) ) {
-				$last_id  = intval( $row->last_id ?? 0 );
-				$cur_time = intval( $row->cur_time ?? 0 );
+		/** @var list<PremiumSqlRowType> $rows */
+		$count = count( $rows );
+		if ( 0 < $count ) {
+			$inet4 = $this->encodeRows( $this->filterRows4( $rows ) );
+			$inet6 = $this->encodeRows( $this->filterRows6( $rows ) );
+		}
+
+		$fullPage = ( 0 < $incoming ) && ( Event::MAX_EVENTS === $count );
+		if ( $fullPage ) {
+			$last_id = $this->maxRowId( $rows );
+		}
+
+		$maxSql = $wpdb->prepare(
+			'SELECT MAX(ID) AS last_id, UNIX_TIMESTAMP() AS cur_time FROM %i',
+			$wpdb->base_prefix . 'fail2ban_log'
+		);
+        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $maxSql returned from prepare() above.
+		if ( is_string( $maxSql ) && is_object( $row = $wpdb->get_row( $maxSql ) ) ) {
+			$cur_time = intval( $row->cur_time ?? 0 );
+			if ( ! $fullPage ) {
+				$maxId = intval( $row->last_id ?? 0 );
+				if ( 0 < $maxId ) {
+					$last_id = $maxId;
+				} elseif ( 0 < $count ) {
+					$last_id = $this->maxRowId( $rows );
+				}
+				// else keep $incoming (null MAX must not reset a positive cursor)
+			}
+		} elseif ( ! $fullPage && 0 < $count ) {
+			$last_id = $this->maxRowId( $rows );
+		}
+
+		return true;
+	}
+
+	/**
+	 * Highest ID among a Premium batch.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  list<PremiumSqlRowType> $rows
+	 * @throws void
+	 * @return int
+	 */
+	protected function maxRowId( array $rows ): int {
+		$max = 0;
+		foreach ( $rows as $row ) {
+			$id = intval( $row->ID ?? $row->id ?? 0 );
+			if ( $id > $max ) {
+				$max = $id;
 			}
 		}
+
+		return $max;
 	}
 
 	/**
@@ -104,6 +149,7 @@ trait RestGetPremium {
 
 		$table = $wpdb->base_prefix . 'fail2ban_log';
 		$in    = implode( ',', array_map( static fn (): string => '%d', $events ) );
+		$limit = Event::MAX_EVENTS;
 
 		if ( 0 === $last_id ) {
             // phpcs:ignore PluginCheck.CodeAnalysis.Heredoc.NotAllowed -- format string; no variable substitution.
@@ -116,10 +162,11 @@ SELECT ID,
   FROM %%i
  WHERE event IN (%s) AND 1=1
  ORDER BY ID DESC
- LIMIT 16384;
+ LIMIT %d;
 SQL
 				,
-				$in
+				$in,
+				$limit
 			);
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $format is the nowdoc format string above.
 			$prepared = $wpdb->prepare( $format, $table, ...$events );
@@ -134,10 +181,11 @@ SELECT ID,
   FROM %%i
  WHERE event IN (%s) AND ID > %%d
  ORDER BY ID ASC
- LIMIT 16384;
+ LIMIT %d;
 SQL
 				,
-				$in
+				$in,
+				$limit
 			);
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- $format is the nowdoc format string above.
 			$prepared = $wpdb->prepare( $format, $table, ...array( ...$events, $last_id ) );
@@ -197,12 +245,15 @@ SQL
 	 * @return string
 	 */
 	protected function encodeRows( array $rows ): string {
-		return array_reduce(
-			$rows,
-			function ( $carry, $row ) {
-				return $carry . ( Encoder::getInstance()->encode46( intval( $row->ut ), $row->addr, intval( $row->event ) ) ?? '' );
-			},
-			''
-		);
+		$encoded = '';
+		foreach ( $rows as $row ) {
+			if ( ! is_string( $row->addr ) ) {
+				continue;
+			}
+
+			$encoded .= Encoder::getInstance()->encode46( intval( $row->ut ), $row->addr, intval( $row->event ) ) ?? '';
+		}
+
+		return $encoded;
 	}
 }

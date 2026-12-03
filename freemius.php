@@ -4,9 +4,12 @@
  *
  * @package wp-fail2ban-addon-blocklist
  * @since   1.0.0
+ * 
+ * @phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedNamespaceFound -- Namespace predates PCP.
  */
 namespace    WP_fail2ban\Addon\Blocklist\Freemius;
 
+use          WP_fail2ban\Addon\Blocklist\Canonical;
 use          WP_fail2ban\Addon\Blocklist\Init;
 use          WP_fail2ban\Addon\Blocklist\InitInterface;
 use          WP_fail2ban\Addon\Blocklist\wpf2b\Port as PortRegistry;
@@ -272,4 +275,5 @@ if (wpf2b_addon_blocklist_fs_is_parent_active_and_loaded()) {
     // Even though the parent is not activated, execute add-on for activation / uninstall hooks.
     wpf2b_addon_blocklist_fs_init();
 }
+
 

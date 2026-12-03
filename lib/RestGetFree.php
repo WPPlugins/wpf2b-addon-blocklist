@@ -63,13 +63,58 @@ SQL;
 	}
 
 	/**
-	 * xxx
+	 * SQL to clear a Free queue blob after it has been read for BNS.
 	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $meta_key
+	 * @param  bool   $forceMultisite
+	 * @throws \RuntimeException  When $wpdb->prepare() fails
+	 * @return string
+	 */
+	protected function getClearEventsSQL( string $meta_key, bool $forceMultisite = false ): string {
+		global $wpdb;
+
+		if ( is_multisite() || $forceMultisite ) {
+            // phpcs:ignore PluginCheck.CodeAnalysis.Heredoc.NotAllowed -- format string; no variable substitution.
+			$sql = <<<'SQL'
+UPDATE %i
+   SET meta_value = ''
+ WHERE meta_key = %s
+   AND site_id = %d;
+SQL;
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is the nowdoc format string above.
+			$prepared = $wpdb->prepare( $sql, $wpdb->sitemeta, $meta_key, get_current_network_id() );
+		} else {
+            // phpcs:ignore PluginCheck.CodeAnalysis.Heredoc.NotAllowed -- format string; no variable substitution.
+			$sql = <<<'SQL'
+UPDATE %i
+   SET option_value = ''
+ WHERE option_name = %s;
+SQL;
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $sql is the nowdoc format string above.
+			$prepared = $wpdb->prepare( $sql, $wpdb->options, $meta_key );
+		}
+
+		if ( ! is_string( $prepared ) ) {
+			throw new \RuntimeException( 'Failed to prepare clear-events SQL.' );
+		}
+
+		return $prepared;
+	}
+
+	/**
+	 * Read one Free queue family and clear it in the open transaction.
+	 *
+	 * A concurrent append after the read is cleared with the batch. Bytes are
+	 * only returned to the caller after COMMIT succeeds.
+	 *
+	 * @since  3.1.0    Clear via SQL; leave the blob queued when clear fails
 	 * @since  2.0.0
 	 *
 	 * @param  \WP_REST_Request $request
 	 * @param  string           $key
-	 * @throws \RuntimeException  When event SQL cannot be prepared
+	 * @throws \RuntimeException  When event SQL cannot be prepared or clear fails
 	 * @return string
 	 */
 	protected function handleGetFreeIPvX( \WP_REST_Request $request, string $key ): string {
@@ -86,16 +131,21 @@ SQL;
 			return '';
 
 		} else {
-			$results = $row->value;
+			$results = is_string( $row->value ) ? $row->value : '';
 
 			/**
-			 * Exit if we're being called from blocklist development
+			 * Keep the queue only for local blocklist development.
+			 * Requires WP_FAIL2BAN_ADDON_BLOCKLIST_DEBUG; the service never sends devel.
 			 */
-			if ( ! is_null( $request->get_param( 'devel' ) ) ) {
+			if ( Debugger::is_debug() && ! is_null( $request->get_param( 'devel' ) ) ) {
 				// noop
 
 			} else {
-				update_site_option( $key, '' );
+				$clearSql = self::getClearEventsSQL( $key );
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $clearSql returned from getClearEventsSQL()/prepare().
+				if ( false === $wpdb->query( $clearSql ) ) {
+					throw new \RuntimeException( 'Failed to clear events.' );
+				}
 			}
 
 			return $results;
@@ -105,6 +155,7 @@ SQL;
 	/**
 	 * Handle GET requests for WPf2b Free
 	 *
+	 * @since  3.1.0    Assign response bytes only after a successful clear/commit
 	 * @since  2.0.0    Add $inet6
 	 * @since  1.0.0
 	 *
@@ -127,14 +178,26 @@ SQL;
 		}
 
 		try {
-			$inet4 = $this->handleGetFreeIPvX( $request, WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP4 );
-			$inet6 = $this->handleGetFreeIPvX( $request, WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP6 );
+			$ip4 = $this->handleGetFreeIPvX( $request, WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP4 );
+			$ip6 = $this->handleGetFreeIPvX( $request, WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP6 );
 		} catch ( \RuntimeException $e ) {
 			error_log( WP_FAIL2BAN_ADDON_BLOCKLIST_MESSAGE_SLUG . ': ' . $e->getMessage() );
 			$wpdb->query( 'ROLLBACK;' );
 			return false;
 		}
 
-		return ( false !== $wpdb->query( 'COMMIT;' ) );
+		if ( false === $wpdb->query( 'COMMIT;' ) ) {
+			$wpdb->query( 'ROLLBACK;' );
+			error_log( WP_FAIL2BAN_ADDON_BLOCKLIST_MESSAGE_SLUG . ': Failed to commit Free queue drain' );
+			return false;
+		}
+
+		Event::invalidateQueueCache( WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP4 );
+		Event::invalidateQueueCache( WP_FAIL2BAN_ADDON_BLOCKLIST_EVENTS_IP6 );
+
+		$inet4 = $ip4;
+		$inet6 = $ip6;
+
+		return true;
 	}
 }

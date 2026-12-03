@@ -8,6 +8,8 @@
 
 namespace WP_fail2ban\Addon\Blocklist\lib;
 
+use WP_fail2ban\Addon\Blocklist\wpf2b\Port;
+
 defined( 'ABSPATH' ) or exit; // @codeCoverageIgnore
 
 
@@ -21,6 +23,16 @@ defined( 'ABSPATH' ) or exit; // @codeCoverageIgnore
 trait RestPermission {
 
 	use LastErrorTrait;
+
+	/**
+	 * Raw POST body kept after a successful write HMAC.
+	 *
+	 * Cleared at the start of each permission check so a singleton cannot
+	 * reuse an earlier request's bytes.
+	 *
+	 * @since  3.1.0
+	 */
+	protected ?string $authenticated_body = null;
 
 	/**
 	 * Get the nonce
@@ -74,11 +86,12 @@ trait RestPermission {
 	 * @since  1.0.0
 	 *
 	 * @param  \WP_REST_Request $request
-	 * @return bool
+	 * @return bool|\WP_Error
 	 */
-	public function permission_callback( \WP_REST_Request $request ): bool {
+	public function permission_callback( \WP_REST_Request $request ) {
 		self::clear_last_error();
-		$request_time = $this->get_request_time();
+		$this->authenticated_body = null;
+		$request_time             = $this->get_request_time();
 
 		if ( null === ( $authentication = $request->get_header( 'authentication' ) ) ) {
 			self::set_last_error( '[A] No Authentication header' );
@@ -95,13 +108,35 @@ trait RestPermission {
 		} elseif ( $nonce < $request_time - 300 ) {
 			self::set_last_error( "[F] Date must be within 5 minutes of current server time; too old ($nonce)" );
 
+		} elseif ( $this->auth_digest_seen( $digest ) ) {
+			self::set_last_error( '[J] Replayed Authentication' );
+
 		} else {
 			try {
 				switch ( $request->get_method() ) {
 					case 'GET':
-						return self::check_read_hmac( $digest, $nonce ); // @codeCoverageIgnore
+						if ( ! $this->check_read_hmac( $digest, $nonce ) ) {
+							return false;
+						}
+
+						return $this->finish_authenticated( $digest );
 					case 'POST':
-						return self::check_write_hmac( $digest, $nonce ); // @codeCoverageIgnore
+						if ( ! $this->is_expected_post_content_type( $request ) ) {
+							self::set_last_error( '[I] Unexpected Content-Type' );
+							Syslog::getInstance()->single( LOG_WARNING, sprintf( '(%s) %s', WP_FAIL2BAN_ADDON_BLOCKLIST_MESSAGE_SLUG, self::get_last_error() ) );
+
+							return new \WP_Error(
+								'rest_forbidden',
+								self::get_last_error(),
+								array( 'status' => 403 )
+							);
+						}
+
+						if ( ! $this->check_write_hmac( $digest, $nonce, $request ) ) {
+							return false;
+						}
+
+						return $this->finish_authenticated( $digest );
 					default:
 						self::set_last_error( '[G] Invalid Method' );
 						break;
@@ -110,6 +145,137 @@ trait RestPermission {
 				self::set_last_error( $e->getMessage() ); // H
 			}
 		}
+		Syslog::getInstance()->single( LOG_WARNING, sprintf( '(%s) %s', WP_FAIL2BAN_ADDON_BLOCKLIST_MESSAGE_SLUG, self::get_last_error() ) );
+
+		return false;
+	}
+
+	/**
+	 * BNS POSTs application/x-www-form-urlencoded only.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  \WP_REST_Request $request
+	 * @return bool
+	 */
+	protected function is_expected_post_content_type( \WP_REST_Request $request ): bool {
+		$contentType = $request->get_content_type();
+
+		return is_array( $contentType )
+			&& isset( $contentType['value'] )
+			&& 'application/x-www-form-urlencoded' === $contentType['value'];
+	}
+
+	/**
+	 * Option name for a consumed Authentication digest (transient value row).
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $digest
+	 * @return string
+	 */
+	protected function auth_digest_option_name( string $digest ): string {
+		return '_transient_wpf2b_bl_auth_' . hash( 'sha256', $digest );
+	}
+
+	/**
+	 * Companion timeout option for {@see auth_digest_option_name()}.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $digest
+	 * @return string
+	 */
+	protected function auth_digest_timeout_option_name( string $digest ): string {
+		return '_transient_timeout_wpf2b_bl_auth_' . hash( 'sha256', $digest );
+	}
+
+	/**
+	 * Resolved client IP for pairing with a claimed digest.
+	 *
+	 * Prefers the parent plugin's resolved address (proxy-aware). Same-IP reuse
+	 * of a MAC is ignored so the BNS is not blocked when it reissues a
+	 * second-resolution signature; a different IP is still a replay.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @return string
+	 */
+	protected function auth_client_ip(): string {
+		$port = Port::tryGet();
+		if ( null !== $port ) {
+			$addr = $port->remoteAddr();
+			if ( null !== $addr ) {
+				return (string) $addr;
+			}
+		}
+
+		$raw = $_SERVER['REMOTE_ADDR'] ?? null;
+
+		return is_string( $raw ) ? $raw : '';
+	}
+
+	/**
+	 * Whether this digest was already accepted from a different client IP.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $digest
+	 * @return bool
+	 */
+	protected function auth_digest_seen( string $digest ): bool {
+		$stored = get_option( $this->auth_digest_option_name( $digest ) );
+		if ( false === $stored ) {
+			return false;
+		}
+
+		$ip = $this->auth_client_ip();
+
+		return ! is_string( $stored ) || '' === $ip || $stored !== $ip;
+	}
+
+	/**
+	 * Atomically claim a digest for this client IP, or allow same-IP reuse.
+	 *
+	 * Uses add_option (not set_transient) so an existing row cannot be overwritten
+	 * and an object-cache flush cannot reopen the window. Value is the resolved
+	 * client IP so the BNS may retry with the same MAC from the same egress.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $digest
+	 * @return bool  True if this request won the claim or matches the stored IP
+	 */
+	protected function claim_auth_digest( string $digest ): bool {
+		$ip   = $this->auth_client_ip();
+		$name = $this->auth_digest_option_name( $digest );
+
+		if ( add_option( $name, $ip, '', false ) ) {
+			add_option( $this->auth_digest_timeout_option_name( $digest ), time() + 600, '', false );
+
+			return true;
+		}
+
+		$stored = get_option( $name );
+
+		return is_string( $stored ) && '' !== $ip && $stored === $ip;
+	}
+
+	/**
+	 * After a successful HMAC, claim the digest or reject as a cross-IP replay.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  string $digest
+	 * @return bool
+	 */
+	protected function finish_authenticated( string $digest ): bool {
+		if ( $this->claim_auth_digest( $digest ) ) {
+			return true;
+		}
+
+		$this->authenticated_body = null;
+		self::set_last_error( '[J] Replayed Authentication' );
 		Syslog::getInstance()->single( LOG_WARNING, sprintf( '(%s) %s', WP_FAIL2BAN_ADDON_BLOCKLIST_MESSAGE_SLUG, self::get_last_error() ) );
 
 		return false;
@@ -242,11 +408,13 @@ trait RestPermission {
 	}
 
 	/**
+	 * @since  3.1.0    Sign the request body already captured by WordPress
 	 * @since  2.0.1    Refactor for multiple keys
 	 * @since  1.0.0
 	 *
-	 * @param  string $digest
-	 * @param  int    $nonce
+	 * @param  string           $digest
+	 * @param  int              $nonce
+	 * @param  \WP_REST_Request $request
 	 *
 	 * @throws \RuntimeException
 	 *
@@ -254,20 +422,31 @@ trait RestPermission {
 	 *
 	 * @codeCoverageIgnore
 	 */
-	protected function check_write_hmac( string $digest, int $nonce ): bool {
-		if ( is_string( $body = file_get_contents( 'php://input' ) ) ) {
-			$sks = $this->get_secret_keys();
-			$url = $this->extract_url();
+	protected function check_write_hmac( string $digest, int $nonce, \WP_REST_Request $request ): bool {
+		$body = $request->get_body();
+		$sks  = $this->get_secret_keys();
+		$url  = $this->extract_url();
 
-			foreach ( $sks as $sk ) {
-				$hmac = $this->hmac( $sk, 'POST', $url, $nonce, $body );
-				if ( $digest === $hmac ) {
-					return true;
-				}
+		foreach ( $sks as $sk ) {
+			$hmac = $this->hmac( $sk, 'POST', $url, $nonce, $body );
+			if ( $digest === $hmac ) {
+				$this->authenticated_body = $body;
+				return true;
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Raw POST body that passed the write HMAC, or null.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @return string|null
+	 */
+	protected function getAuthenticatedBody(): ?string {
+		return $this->authenticated_body;
 	}
 
 	/**

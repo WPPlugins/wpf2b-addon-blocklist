@@ -34,11 +34,12 @@ trait RestPost {
 	 * @return bool
 	 */
 	protected function handlePost( \WP_REST_Request $request ): bool {
-		$n4 = $n6 = 0;
+		$n4     = $n6 = 0;
+		$fields = $this->parseAuthenticatedBody();
 
-		$hard = $request->get_param( 'hard4' );
+		$hard = $fields['hard4'] ?? null;
 		if ( ! is_string( $hard ) ) {
-			$hard = $request->get_param( 'hard' );
+			$hard = $fields['hard'] ?? null;
 		}
 
 		if ( is_string( $hard ) ) {
@@ -51,9 +52,10 @@ trait RestPost {
 			$this->processDecodedIPs( $IPs );
 		}
 
-		if ( is_string( $hard = $request->get_param( 'hard6' ) ) ) {
+		$hard6 = $fields['hard6'] ?? null;
+		if ( is_string( $hard6 ) ) {
 			try {
-				$IPs = Decoder::getInstance()->IPv6( $hard );
+				$IPs = Decoder::getInstance()->IPv6( $hard6 );
 			} catch ( \RuntimeException $e ) {
 				$IPs = array();
 			}
@@ -62,6 +64,35 @@ trait RestPost {
 		}
 
 		return RestRoute::update_stats( 'POST', 0, $n4, $n6 );
+	}
+
+	/**
+	 * Decode operation fields from the HMAC-verified form body only.
+	 *
+	 * Permission already required application/x-www-form-urlencoded.
+	 * Query parameters are never consulted.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @return array<string, mixed>
+	 */
+	protected function parseAuthenticatedBody(): array {
+		$body = $this->getAuthenticatedBody();
+		if ( ! is_string( $body ) ) {
+			return array();
+		}
+
+		$parsed = array();
+		parse_str( $body, $parsed );
+
+		$params = array();
+		foreach ( $parsed as $key => $value ) {
+			if ( is_string( $key ) ) {
+				$params[ $key ] = $value;
+			}
+		}
+
+		return $params;
 	}
 
 	/**

@@ -17,11 +17,12 @@ use WP_fail2ban\Addon\Blocklist\wpf2b\AbstractPort;
 use WP_fail2ban\Addon\Blocklist\wpf2b\Subscription;
 use WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings\TabBlocklistFree;
 use WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings\TabBlocklistPremium;
+use WP_fail2ban\Addon\Blocklist\lib\Enablement;
 use WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings\cards\BlocklistCard;
 use WP_fail2ban\Plugin\admin\lib\about\About;
 use WP_fail2ban\Plugin\admin\menu\Addon as MenuAddon;
+use WP_fail2ban\Plugin\admin\settings\cards\AbstractCard;
 use WP_fail2ban\Plugin\admin\settings\cards\CardInterface;
-use WP_fail2ban\Plugin\admin\settings\cards\StatusCard;
 use WP_fail2ban\Plugin\Core;
 use WP_fail2ban\Plugin\feature\Plugins;
 use WP_fail2ban\Plugin\lib\Config;
@@ -43,10 +44,12 @@ class Port extends AbstractPort {
 	 * Register admin-only QuickStart hooks when WordPress is in the admin.
 	 *
 	 * Port is installed on every request (including before Freemius opt-in), but
-	 * the status card is only needed when QuickStart is rendered. Parents before
-	 * StatusCard existed (e.g. 6.2) still fire wp_fail2ban_quickstart_cards — skip
-	 * rather than autoloading BlocklistCard and fatalling. Unit tests construct
-	 * the Port before Brain Monkey installs is_admin/add_filter.
+	 * the card is only needed when QuickStart is rendered. Parents before 6.2
+	 * still fire wp_fail2ban_quickstart_cards — skip rather than registering
+	 * BlocklistCard there. Register the enable option here so QuickStart can
+	 * persist it even before Freemius opt-in boots Admin. 6.2 has no shared
+	 * switch, so the register call is a no-op there.
+	 * Unit tests construct the Port before Brain Monkey installs is_admin/add_filter.
 	 *
 	 * @since  3.0.0
 	 * @throws void
@@ -54,28 +57,80 @@ class Port extends AbstractPort {
 	public function __construct() {
 		if ( \function_exists( 'is_admin' ) && is_admin()
 			&& \function_exists( 'add_filter' )
-			&& static::supportsStatusCard()
+			&& $this->supportsQuickStartCard()
 		) {
 			add_filter( 'wp_fail2ban_quickstart_cards', array( $this, 'registerQuickStartCard' ) );
+			if ( \function_exists( 'add_action' ) ) {
+				add_action( 'admin_init', array( Enablement::class, 'registerSetting' ) );
+			}
 		}
 	}
 
 	/**
-	 * Whether the parent provides StatusCard for QuickStart status cards.
+	 * Whether a parent version string is at least $minimum.
 	 *
-	 * 6.2 exposes wp_fail2ban_quickstart_cards without StatusCard; loading
-	 * BlocklistCard there fatals on the missing base class.
+	 * A non-numeric placeholder such as __VERSION__ counts as new enough.
+	 *
+	 * @since  3.1.0
+	 * @throws void
+	 */
+	public static function versionIsAtLeast( string $ver, string $minimum ): bool {
+		if ( '' === $ver || 1 !== preg_match( '/^[0-9]/', $ver ) ) {
+			return true;
+		}
+
+		return version_compare( $ver, $minimum, '>=' );
+	}
+
+	/**
+	 * Running parent version, or an empty string when the constant is absent.
+	 *
+	 * @since  3.1.0
+	 * @throws void
+	 */
+	protected static function runningParentVersion(): string {
+		if ( ! defined( 'WP_FAIL2BAN_VER' ) ) {
+			return '';
+		}
+
+		$constants = get_defined_constants( false );
+		$raw       = $constants['WP_FAIL2BAN_VER'] ?? null;
+		if ( ! is_scalar( $raw ) && null !== $raw ) {
+			return '';
+		}
+
+		return null === $raw ? '' : (string) $raw;
+	}
+
+	/**
+	 * Whether the loaded parent is at least $minimum.
+	 *
+	 * @since  3.1.0
+	 * @throws void
+	 */
+	public static function parentIsAtLeast( string $minimum ): bool {
+		if ( ! defined( 'WP_FAIL2BAN_VER' ) ) {
+			return false;
+		}
+
+		return static::versionIsAtLeast( static::runningParentVersion(), $minimum );
+	}
+
+	/**
+	 * Whether the parent can host an add-on Quick Start card.
+	 *
+	 * 6.2 renders the card and disables the toggle. 6.0 and 6.1 do not get a card.
 	 *
 	 * @since  3.0.0
 	 * @throws void
 	 * @return bool
 	 */
-	public static function supportsStatusCard(): bool {
-		return \class_exists( StatusCard::class );
+	public function supportsQuickStartCard(): bool {
+		return static::parentIsAtLeast( '6.2.0' ) && \class_exists( AbstractCard::class );
 	}
 
 	/**
-	 * Append the Blocklist status card to QuickStart.
+	 * Append the Blocklist card to QuickStart.
 	 *
 	 * @since  3.0.0
 	 *
@@ -84,7 +139,7 @@ class Port extends AbstractPort {
 	 * @return array<string, CardInterface>
 	 */
 	public function registerQuickStartCard( array $cards ): array {
-		if ( ! static::supportsStatusCard() ) {
+		if ( ! $this->supportsQuickStartCard() ) {
 			return $cards;
 		}
 

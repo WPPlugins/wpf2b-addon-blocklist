@@ -1,12 +1,15 @@
-<?php declare(strict_types=1);
+<?php
 /**
- * Admin
+ * Admin settings
  *
  * @package wp-fail2ban-addon-blocklist
  * @since   1.0.0
  */
+declare(strict_types=1);
+
 namespace WP_fail2ban\Addon\Blocklist\admin;
 
+use WP_fail2ban\Addon\Blocklist\lib\Enablement;
 use WP_fail2ban\Addon\Blocklist\lib\SingletonTrait;
 use WP_fail2ban\Addon\Blocklist\wpf2b\Port;
 use function WP_fail2ban\Addon\Blocklist\Freemius\wpf2b_addon_blocklist_fs_is_ready;
@@ -19,6 +22,11 @@ class Settings {
 	use SingletonTrait;
 
 	protected function initialize(): void {
+		// Enable option exists on 6.x only (shared Plugin\lib\Enabled).
+		if ( Enablement::parentSwitchExists() ) {
+			add_action( 'admin_init', array( Enablement::class, 'registerSetting' ) );
+		}
+
 		if ( wpf2b_addon_blocklist_fs_is_ready() ) {
 			add_filter( 'wp_fail2ban_init_tabs', array( $this, 'init_tabs' ) );
 

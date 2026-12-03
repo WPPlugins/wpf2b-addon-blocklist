@@ -201,7 +201,7 @@ HTML;
 			'links'   => array(
 				'Blog'      => "https://addons.wp-fail2ban.com/blog/{$utm}",
 				'Guide'     => "https://life-with.wp-fail2ban.com/add-ons/blocklist/{$utm}",
-				'Reference' => "https://docs.wp-fail2ban.com/projects/wp-fail2ban-blocklist/{$utm}",
+				'Reference' => 'https://docs.wp-fail2ban.com/projects/wp-fail2ban-blocklist/en/' . WP_FAIL2BAN_ADDON_BLOCKLIST_VER_MEDIUM . "/{$utm}",
 				'Support'   => "https://wp-fail2ban.com/support/{$utm}",
 			),
 		);

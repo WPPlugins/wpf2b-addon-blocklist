@@ -6,6 +6,9 @@
  *
  * @package wp-fail2ban-addon-blocklist
  * @since 3.0.0
+ *
+ * @phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Hook names predate PCP.
+ * @phpcs:disable WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedNamespaceFound -- Namespace predates PCP.
  */
 
 namespace WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings\autogen;
@@ -50,6 +53,35 @@ trait TabBlocklistTrait {
 	 */
 	public function current_screen(): void {
 		parent::current_screen();
+
+		$this->add_help_tab(
+			'addon-blocklist-general',
+			array(
+				$this->help_entry(
+					'enabled',
+					array(
+						$this->dashicon( 'admin-settings' ) . __( 'Participate in the Blocklist Network Service through WP fail2ban', 'wpf2b-addon-blocklist' ),
+						__( 'The same control appears on the Quick Start card. Freemius remains a separate requirement for the add-on to run. A PHP constant in <tt>wp-config.php</tt> takes priority over the saved value and locks both controls.', 'wpf2b-addon-blocklist' ),
+						$this->reference( array( 'WP_FAIL2BAN_ADDON_BLOCKLIST_ENABLED' ) ),
+					)
+				),
+			),
+			array(
+				'<div class="help-text-pre">',
+				__( 'When this add-on is enabled and Freemius is connected, Blocklist registers its hooks and talks to the Blocklist Network Service. When it is disabled, those hooks stay off even after Freemius is connected.', 'wpf2b-addon-blocklist' ),
+				$this->see_also(
+					array(
+						array(
+							'url'   => \WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings\autogen\Linker::DOCS_LINK_BASE . '/operating.html',
+							'text'  => 'Operating Blocklist',
+							'title' => 'WP fail2ban Blocklist documentation',
+						),
+					)
+				),
+				'</div>',
+			),
+			array()
+		);
 
 		$this->add_help_tab(
 			'addon-blocklist-ips',
@@ -138,6 +170,8 @@ trait TabBlocklistTrait {
 	 */
 	public function __construct() {
 		$this->__['addon-blocklist-settings'] = __( 'Blocklist', 'wpf2b-addon-blocklist' );
+		$this->__['addon-blocklist-general']  = __( 'General', 'wpf2b-addon-blocklist' );
+		$this->__['enabled']                  = __( 'Enabled', 'wpf2b-addon-blocklist' );
 		$this->__['addon-blocklist-ips']      = __( 'IPs', 'wpf2b-addon-blocklist' );
 		$this->__['ignore-ips']               = __( 'Ignore IPs', 'wpf2b-addon-blocklist' );
 		$this->__['addon-blocklist-advanced'] = __( 'Advanced', 'wpf2b-addon-blocklist' );
@@ -156,6 +190,14 @@ trait TabBlocklistTrait {
 	 */
 	public function admin_init(): void {
 		$settings = array(
+			'addon-blocklist-general'  => array(
+				'callback' => array( $this, 'section_addon_blocklist_general' ),
+				'fields'   => array(
+					'enabled' => array(
+						'callback' => array( $this, 'field_enabled' ),
+					),
+				),
+			),
 			'addon-blocklist-ips'      => array(
 				'callback' => array( $this, 'section_addon_blocklist_ips' ),
 				'fields'   => array(
@@ -207,11 +249,24 @@ trait TabBlocklistTrait {
 	 */
 	protected function sanitizeDefines(): array {
 		return array(
+			'WP_FAIL2BAN_ADDON_BLOCKLIST_ENABLED',
 			'WP_FAIL2BAN_ADDON_BLOCKLIST_IGNORE_IPS',
 			'WP_FAIL2BAN_ADDON_BLOCKLIST_CUSTOM_JAIL',
 			'WP_FAIL2BAN_ADDON_BLOCKLIST_LOG',
 			'WP_FAIL2BAN_ADDON_BLOCKLIST_CUSTOM_JAIL',
 		);
+	}
+
+	/**
+	 * Section callback: General
+	 *
+	 * @since 6.0.0
+	 * @throws void
+	 * @return void
+	 */
+	public function section_addon_blocklist_general(): void {
+        // @phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- Translated text.
+		echo '<p>' . __( 'Turn Blocklist participation on or off.', 'wpf2b-addon-blocklist' ) . '</p>';
 	}
 
 	/**
@@ -222,7 +277,8 @@ trait TabBlocklistTrait {
 	 * @return void
 	 */
 	public function section_addon_blocklist_ips(): void {
-		printf( '<p>%s</p>', __( 'Exclude protected addresses from Blocklist Network Service (BNS) deliveries before the add-on turns them into local ban messages.', 'wpf2b-addon-blocklist' ) );
+        // @phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- Translated text.
+		echo '<p>' . __( 'Exclude protected addresses from Blocklist Network Service (BNS) deliveries before the add-on turns them into local ban messages.', 'wpf2b-addon-blocklist' ) . '</p>';
 	}
 
 	/**
@@ -233,9 +289,19 @@ trait TabBlocklistTrait {
 	 * @return void
 	 */
 	public function section_addon_blocklist_advanced(): void {
-		printf( '<p>%s</p>', __( 'Choose whether service-delivered addresses use the standard hard-message path or a dedicated filter, jail, and syslog facility.', 'wpf2b-addon-blocklist' ) );
+        // @phpcs:disable WordPress.Security.EscapeOutput.OutputNotEscaped -- Translated text.
+		echo '<p>' . __( 'Choose whether service-delivered addresses use the standard hard-message path or a dedicated filter, jail, and syslog facility.', 'wpf2b-addon-blocklist' ) . '</p>';
 	}
 
+
+	/**
+	 * Field callback: Enabled
+	 *
+	 * @since 6.0.0
+	 * @throws void
+	 * @return void
+	 */
+	abstract public function field_enabled(): void;
 
 	/**
 	 * Field callback: Ignore IPs

@@ -30,7 +30,7 @@ class TabSettingsFree extends TabLoggingBase {
 	/**
 	 * {@inheritDoc}
 	 */
-	const HELP_LINK_REFERENCE = 'https://docs.wp-fail2ban.com/projects/wp-fail2ban-blocklist/en/' . WP_FAIL2BAN_ADDON_BLOCKLIST_VER_SHORT;
+	const HELP_LINK_REFERENCE = 'https://docs.wp-fail2ban.com/projects/wp-fail2ban-blocklist/en/' . WP_FAIL2BAN_ADDON_BLOCKLIST_VER_MEDIUM;
 	/**
 	 * {@inheritDoc}
 	 */

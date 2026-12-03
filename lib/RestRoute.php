@@ -204,6 +204,7 @@ class RestRoute {
 	/**
 	 * Process GET request
 	 *
+	 * @since  3.1.0    Only update stats after a successful read/clear
 	 * @since  1.0.0
 	 *
 	 * @param  \WP_REST_Request $request
@@ -214,19 +215,22 @@ class RestRoute {
 	 */
 	protected function handleGet( \WP_REST_Request $request ): array {
 		$inet4    = $inet6 = '';
-		$last_id  = max( 0, ( is_numeric( $last_id = $request->get_param( 'last_id' ) ) ) ? intval( $last_id ) : 0 );
+		$query    = $request->get_query_params();
+		$last_id  = $query['last_id'] ?? null;
+		$last_id  = max( 0, is_numeric( $last_id ) ? intval( $last_id ) : 0 );
 		$cur_time = 0;
 
 		if ( $this->can_use_premium_code() ) {
-			$this->handleGetPremium( $request, $last_id, $inet4, $inet6, $cur_time );
-
+			$ok = $this->handleGetPremium( $request, $last_id, $inet4, $inet6, $cur_time );
 		} else {
-			$this->handleGetFree( $request, $last_id, $inet4, $inet6, $cur_time );
+			$ok = $this->handleGetFree( $request, $last_id, $inet4, $inet6, $cur_time );
 		}
 
-		self::update_stats( 'GET', $last_id, intval( strlen( $inet4 ) / 16 ), intval( strlen( $inet6 ) / 24 ) );
+		if ( $ok ) {
+			self::update_stats( 'GET', $last_id, intval( strlen( $inet4 ) / 16 ), intval( strlen( $inet6 ) / 24 ) );
+		}
 
-		$rv = array(
+		return array(
 			'last_id' => $last_id,
 			'events'  => array(
 				'ip4' => $inet4,
@@ -234,7 +238,5 @@ class RestRoute {
 			),
 			'time'    => ( 0 === $cur_time ) ? time() : $cur_time,
 		);
-
-		return $rv;
 	}
 }

@@ -8,6 +8,7 @@
 
 namespace WP_fail2ban\Addon\Blocklist\wpf2b\v6\admin\settings;
 
+use WP_fail2ban\Addon\Blocklist\lib\Enablement;
 use WP_fail2ban\Addon\Blocklist\wpf2b\Port;
 use WP_fail2ban\Plugin\admin\settings\TabLoggingBase;
 
@@ -19,7 +20,9 @@ defined( 'ABSPATH' ) or exit; // @codeCoverageIgnore
  */
 class TabBlocklistFree extends TabLoggingBase {
 
-	use autogen\TabBlocklistTrait;
+	use autogen\TabBlocklistTrait {
+		admin_init as registerAutogenSettings;
+	}
 
 	/**
 	 * {@inheritDoc}
@@ -35,6 +38,76 @@ class TabBlocklistFree extends TabLoggingBase {
 	 */
 	protected function helpLinkReference(): string {
 		return autogen\Linker::DOCS_LINK_BASE;
+	}
+
+	/**
+	 * Skip the enable row when the parent has no shared switch.
+	 *
+	 * The General section exists only for that row. Logging sections stay.
+	 *
+	 * @since  3.1.0
+	 *
+	 * @param  array<string, array<string, mixed>> $settings
+	 * @throws void
+	 * @return array<string, array<string, mixed>>
+	 */
+	public function omitEnabledField( array $settings ): array {
+		if ( isset( $settings['addon-blocklist-general']['fields'] )
+			&& is_array( $settings['addon-blocklist-general']['fields'] )
+		) {
+			unset( $settings['addon-blocklist-general']['fields']['enabled'] );
+			if ( array() === $settings['addon-blocklist-general']['fields'] ) {
+				unset( $settings['addon-blocklist-general'] );
+			}
+		}
+
+		return $settings;
+	}
+
+	/**
+	 * Register settings, omitting the enable row on parents without the shared switch.
+	 *
+	 * @since  3.1.0
+	 * @throws void
+	 * @return void
+	 */
+	public function admin_init(): void {
+		if ( ! Enablement::parentSwitchExists() ) {
+			add_filter(
+				'WP_fail2ban_Addon_Blocklist.admin.settings.TabBlocklist:admin_init#settings',
+				array( $this, 'omitEnabledField' )
+			);
+		}
+
+		$this->registerAutogenSettings();
+	}
+
+	/**
+	 * Field: Enabled
+	 *
+	 * Posts the add-on option directly so Quick Start and this tab share state.
+	 *
+	 * @since  3.0.0
+	 * @throws void
+	 * @return void
+	 */
+	public function field_enabled(): void {
+		$option = WP_FAIL2BAN_ADDON_BLOCKLIST_OPTION_ENABLED;
+		$locked = Enablement::isLocked();
+		printf(
+			'<input type="hidden" name="%1$s" value="0">' .
+			'<label><input class="wppd-ui-toggle" type="checkbox" name="%1$s" id="%1$s" value="1" %2$s %3$s> %4$s</label>',
+			esc_attr( $option ),
+			checked( Enablement::isEnabled(), true, false ),
+			disabled( $locked, true, false ),
+			esc_html__( 'Participate in the Blocklist Network Service through WP fail2ban', 'wpf2b-addon-blocklist' )
+		);
+		if ( $locked ) {
+			printf(
+				'<p class="description">%s</p>',
+				esc_html__( 'This control is locked by WP_FAIL2BAN_ADDON_BLOCKLIST_ENABLED in wp-config.php.', 'wpf2b-addon-blocklist' )
+			);
+		}
 	}
 
 	/**
